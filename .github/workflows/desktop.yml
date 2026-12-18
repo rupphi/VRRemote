@@ -131,7 +131,8 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           command -v pod || brew install cocoapods
           command -v pkg-config || brew install pkgconf
-          brew install automake libtool ninja
+          brew install automake libtool ninja nasm gnu-sed
+          nasm -v
           flutter config --no-enable-swift-package-manager
           mkdir -p .tools
           ln -s "$FLUTTER_ROOT" .tools/flutter
