@@ -1,0 +1,298 @@
+name: VRRemote Desktop
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VERSION: "1.5.5"
+  RUST_VERSION: "1.89.0"
+  FLUTTER_VERSION: "3.44.9"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VCPKG_CMAKE_VERSION: "4.3.0"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+  CARGO_NET_RETRY: "5"
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+      - name: Resolve locked Flutter packages
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0
+        with:
+          version: ${{ env.LLVM_VERSION }}
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Compile static codec dependencies
+        shell: bash
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build Rust DLLs and the Flutter desktop runner
+        run: python .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+      - name: Package and test the extracted Windows application
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $bundle = 'flutter\build\windows\x64\runner\Release'
+          $zip = 'VRRemote-Windows-x64.zip'
+          Copy-Item LICENCE -Destination $bundle
+          Compress-Archive -Path "$bundle\*" -DestinationPath $zip
+          $test = Join-Path $env:RUNNER_TEMP 'vrremote-smoke'
+          Expand-Archive -Path $zip -DestinationPath $test
+          Set-Location $test
+          foreach ($file in 'VRRemote.exe','librustdesk.dll','dylib_virtual_display.dll','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\assets\icon.png') {
+            if ((Get-Item -LiteralPath $file).Length -lt 1) { throw "Empty file: $file" }
+          }
+          $version = (& ".\VRRemote.exe" --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -cne $env:VERSION) {
+            throw "VRRemote.exe --version returned '$version', expected '$env:VERSION' (exit $LASTEXITCODE)"
+          }
+          Write-Host "Verified VRRemote $version on Windows x64"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: windows
+          path: VRRemote-Windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_ROOT: ${{ github.workspace }}/.tools/vcpkg
+      MACOSX_DEPLOYMENT_TARGET: "12.3"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+      - name: Set up the local build script's toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          command -v pod || brew install cocoapods
+          command -v pkg-config || brew install pkgconf
+          brew install automake libtool ninja
+          flutter config --no-enable-swift-package-manager
+          mkdir -p .tools
+          ln -s "$FLUTTER_ROOT" .tools/flutter
+          # Same macOS background-frame workaround as the upstream Flutter build.
+          binding="$FLUTTER_ROOT/packages/flutter/lib/src/scheduler/binding.dart"
+          sed -i '' 's#_setFramesEnabledState(false);#//_setFramesEnabledState(false);#' "$binding"
+          grep -F '//_setFramesEnabledState(false);' "$binding"
+      - name: Install native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q "$VCPKG_ROOT"
+          git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT_ID"
+          git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_COMMIT_ID"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed"
+      - name: Build, ad hoc sign and verify VRRemote.app
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash build-vnru.sh build
+          app=flutter/build/macos/Build/Products/Release/VRRemote.app
+          version="$("$app/Contents/MacOS/VRRemote" --version)"
+          test "$version" = "$VERSION"
+          mv "build/VRRemote-$version-macOS-arm64.zip" VRRemote-macOS-arm64.zip
+      - name: Test Flutter and network defaults
+        run: bash build-vnru.sh test
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos
+          path: VRRemote-macOS-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  linux:
+    name: Linux x64 (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VCPKG_BINARY_SOURCES: clear
+      FLUTTER_SUPPRESS_ANALYTICS: "true"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install GTK, audio, capture and compiler dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev cmake ninja-build pkg-config nasm \
+            autoconf automake libtool python3-venv libssl-dev libunwind-dev \
+            libasound2-dev libpulse-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libva-dev libvdpau-dev \
+            libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev \
+            libxfixes-dev libpam0g-dev libwayland-dev wayland-protocols xvfb xauth
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup override set "$RUST_VERSION"
+
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: ${{ runner.temp }}/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Build native codecs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cmake-tools"
+          source "$RUNNER_TEMP/cmake-tools/bin/activate"
+          pip install "cmake==${VCPKG_CMAKE_VERSION:-4.3.0}"
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-linux \
+            --x-install-root="$VCPKG_ROOT/installed" --clean-after-build
+
+      - name: Compile Linux core
+        run: |
+          cargo build --locked --release --lib --features hwcodec,flutter,unix-file-copy-paste
+          test -s target/release/liblibrustdesk.so
+
+      - name: Install verified Flutter SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --show-error --location --retry 3 -o flutter.tar.xz \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
+          echo 'a9120fa4a01048bdef438ddc3a2d4b7389662ea98a95db86eeaf10382bc4efcb  flutter.tar.xz' | sha256sum -c -
+          tar -xf flutter.tar.xz
+          rm flutter.tar.xz
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Build Flutter desktop bundle
+        working-directory: flutter
+        run: |
+          flutter pub get --enforce-lockfile
+          CMAKE_POLICY_VERSION_MINIMUM=3.5 flutter build linux --release --no-pub
+
+      - name: Smoke test the packaged application
+        run: |
+          set -euo pipefail
+          mv flutter/build/linux/x64/release/bundle VRRemote
+          mv VRRemote/rustdesk VRRemote/vrremote
+          ln -s vrremote VRRemote/VRRemote
+          cp LICENCE VRRemote/
+          for file in lib/librustdesk.so lib/libflutter_linux_gtk.so lib/libapp.so data/icudtl.dat data/flutter_assets/assets/icon.png; do
+            test -s "VRRemote/$file"
+          done
+          test -x VRRemote/VRRemote
+          tar -czf VRRemote-Linux-x64.tar.gz VRRemote
+          check="$(mktemp -d)"
+          tar -xzf VRRemote-Linux-x64.tar.gz -C "$check"
+          version="$(timeout 30s xvfb-run -a "$check/VRRemote/VRRemote" --version)"
+          echo "$version"
+          grep -Fx "$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)" <<< "$version"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux
+          path: VRRemote-Linux-x64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Publish tested desktop builds
+    if: github.event_name == 'push' && github.repository == 'rupphi/VRRemote'
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify archives and record checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          unzip -tq VRRemote-Windows-x64.zip
+          unzip -tq VRRemote-macOS-arm64.zip
+          tar -tzf VRRemote-Linux-x64.tar.gz > /dev/null
+          sha256sum VRRemote-Windows-x64.zip VRRemote-macOS-arm64.zip VRRemote-Linux-x64.tar.gz > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Create a release for the exact tested commit
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            options=(--verify-tag)
+            if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
+          else
+            tag="v${VERSION}-vr.${GITHUB_RUN_NUMBER}"
+            options=(--target "$GITHUB_SHA" --prerelease)
+          fi
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ### VRRemote
+
+          - **Windows x64** — Giải nén toàn bộ tệp ZIP vào một thư mục, chạy `VRRemote.exe` và giữ nguyên các DLL cùng thư mục `data`.
+          - **Mac Apple Silicon** — Giải nén ZIP và mở `VRRemote.app`. Cấp quyền ghi màn hình và trợ năng khi cần nhận điều khiển.
+          - **Linux x64** — Giải nén tệp tar.gz và chạy `./VRRemote/VRRemote`. Bản build dùng Ubuntu 24.04.
+
+          Máy chủ ID, relay và khóa công khai đã được cấu hình cho hồ sơ mới. Dùng cùng bản trên hai máy được phép. Nhập ID của máy nhận và xác nhận phiên tại đó hoặc dùng mật khẩu tạm thời.
+
+          Bản thử nghiệm chưa ký Authenticode trên Windows. Bản Mac ký ad hoc và chưa được Apple công chứng. Đối chiếu SHA-256 với `SHA256SUMS.txt` trước khi chạy.
+          NOTES
+          printf '\n[Source code and license](https://github.com/%s/tree/%s) · [Build log](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$GITHUB_SHA" "$GH_REPO" "$GITHUB_RUN_ID" >> "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" "${options[@]}" --title "VRRemote $tag" --notes-file "$RUNNER_TEMP/notes.md" \
+            VRRemote-Windows-x64.zip VRRemote-macOS-arm64.zip VRRemote-Linux-x64.tar.gz SHA256SUMS.txt
