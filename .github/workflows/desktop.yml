@@ -38,11 +38,22 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
+      - name: Install verified Flutter SDK
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter.zip'
+          curl.exe -fsSL --retry 3 -o $archive "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$($env:FLUTTER_VERSION)-stable.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Flutter download failed" }
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '8ef1107d226654736755bc51b969d6bd46787ff0241650f942e774fb0ca7d0ac') {
+            throw "Flutter SDK SHA-256 mismatch"
+          }
+          7z x $archive "-o$env:RUNNER_TEMP" -y -bso0
+          if ($LASTEXITCODE -ne 0) { throw "Flutter extraction failed" }
+          Remove-Item $archive
+          $root = Join-Path $env:RUNNER_TEMP 'flutter'
+          if (!(Test-Path "$root\bin\flutter.bat")) { throw "Flutter SDK missing" }
+          "FLUTTER_ROOT=$root" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
       - name: Resolve locked Flutter packages
         working-directory: flutter
         run: flutter pub get --enforce-lockfile
