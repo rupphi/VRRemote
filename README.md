@@ -14,7 +14,7 @@
 | macOS 12.3+ trên Apple Silicon | `VRRemote-macOS-arm64.zip` | Giải nén và mở `VRRemote.app`. |
 | Linux x64, build trên Ubuntu 24.04 | `VRRemote-Linux-x64.tar.gz` | Giải nén và chạy `./VRRemote/VRRemote` trong phiên đồ họa. |
 
-Mỗi bản có `SHA256SUMS.txt`. Trên Windows, có thể đối chiếu bằng PowerShell trước khi giải nén.
+Mã kiểm tra của Windows và Linux nằm trong `SHA256SUMS.txt`. Bản Mac có tệp `.sha256` đi kèm. Trên Windows, có thể đối chiếu bằng PowerShell trước khi giải nén.
 
 ```powershell
 Get-FileHash .\VRRemote-Windows-x64.zip -Algorithm SHA256
@@ -35,7 +35,18 @@ git clone --recurse-submodules https://github.com/rupphi/VRRemote.git
 cd VRRemote
 ```
 
-[GitHub Actions](.github/workflows/desktop.yml) build song song ba nền tảng và kiểm tra tệp đã đóng gói. Pull request và lần chạy thủ công chỉ tạo artifact. Khi cả ba job thành công, mỗi lần push lên `main` của kho chính tạo bản thử `v1.5.5-vr.<số lần chạy>`. Tag bắt đầu bằng `v` dùng đúng tên tag làm phiên bản phát hành. Tag chứa dấu gạch ngang được đánh dấu thử nghiệm.
+[GitHub Actions](.github/workflows/desktop.yml) build song song Windows x64 và Linux x64 và kiểm tra tệp đã đóng gói. Push lên `main`, pull request và lần chạy thủ công tạo artifact để kiểm thử. Đẩy một tag phiên bản `v*` để xuất bản hai gói đã kiểm tra lên cùng một GitHub Release. Tag có dấu gạch ngang được đánh dấu thử nghiệm. Chọn một tag mới cho mỗi lần phát hành.
+
+Ví dụ tạo bản thử nghiệm tiếp theo từ commit đã kiểm tra trên nhánh `main` của bạn.
+
+```sh
+git tag v1.5.5-vr.4
+git push origin v1.5.5-vr.4
+```
+
+### Phát hành macOS từ Mac Apple Silicon
+
+GitHub Actions không chạy máy macOS. Trên máy Mac đã chuẩn bị [môi trường build](VN-RU.md), dùng `./release-macos.sh <tag>` sau khi Windows và Linux đã phát hành. Script xác nhận commit của tag trùng với HEAD, build ứng dụng, chạy kiểm thử, kiểm tra gói đã giải nén rồi tải ZIP và mã SHA-256 lên cùng release. Script không ghi đè tệp macOS đã phát hành.
 
 Cấu hình desktop ở [src/common/vn_ru.rs](src/common/vn_ru.rs). Chỉ đưa khóa công khai vào mã nguồn. [Quy trình build cục bộ trên Mac và kiểm tra VPS](VN-RU.md) mô tả các công cụ, hồ sơ thử và nguồn gốc tệp cầu nối Flutter 3.44. Các tệp cầu nối desktop đã có trong Git. Khi đổi chữ ký FFI, cần cập nhật các tệp tương ứng.
 

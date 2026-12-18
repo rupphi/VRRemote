@@ -103,71 +103,6 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-
-  macos:
-    name: macOS arm64
-    runs-on: macos-26
-    timeout-minutes: 120
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      VCPKG_BINARY_SOURCES: clear
-      VCPKG_ROOT: ${{ github.workspace }}/.tools/vcpkg
-      MACOSX_DEPLOYMENT_TARGET: "12.3"
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: false
-      - name: Set up the local build script's toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          command -v pod || brew install cocoapods
-          command -v pkg-config || brew install pkgconf
-          brew install automake libtool ninja nasm gnu-sed
-          nasm -v
-          flutter config --no-enable-swift-package-manager
-          mkdir -p .tools
-          ln -s "$FLUTTER_ROOT" .tools/flutter
-          # Same macOS background-frame workaround as the upstream Flutter build.
-          binding="$FLUTTER_ROOT/packages/flutter/lib/src/scheduler/binding.dart"
-          sed -i '' 's#_setFramesEnabledState(false);#//_setFramesEnabledState(false);#' "$binding"
-          grep -F '//_setFramesEnabledState(false);' "$binding"
-      - name: Install native dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          git init -q "$VCPKG_ROOT"
-          git -C "$VCPKG_ROOT" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT_ID"
-          git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_COMMIT_ID"
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-          "$VCPKG_ROOT/vcpkg" install --triplet arm64-osx --x-install-root="$VCPKG_ROOT/installed"
-      - name: Build, ad hoc sign and verify VRRemote.app
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash build-vnru.sh build
-          app=flutter/build/macos/Build/Products/Release/VRRemote.app
-          version="$("$app/Contents/MacOS/VRRemote" --version)"
-          test "$version" = "$VERSION"
-          mv "build/VRRemote-$version-macOS-arm64.zip" VRRemote-macOS-arm64.zip
-      - name: Test Flutter and network defaults
-        run: bash build-vnru.sh test
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: macos
-          path: VRRemote-macOS-arm64.zip
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
   linux:
     name: Linux x64 (Ubuntu 24.04)
     runs-on: ubuntu-24.04
@@ -230,6 +165,11 @@ jobs:
           flutter pub get --enforce-lockfile
           CMAKE_POLICY_VERSION_MINIMUM=3.5 flutter build linux --release --no-pub
 
+      - name: Test Flutter UI and network defaults
+        run: |
+          (cd flutter && flutter test --no-pub --concurrency=2 --timeout 60s)
+          cargo test --locked --release --lib --features hwcodec,flutter,unix-file-copy-paste vn_ru_network_defaults
+
       - name: Smoke test the packaged application
         run: |
           set -euo pipefail
@@ -258,8 +198,8 @@ jobs:
 
   release:
     name: Publish tested desktop builds
-    if: github.event_name == 'push' && github.repository == 'rupphi/VRRemote'
-    needs: [windows, macos, linux]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'rupphi/VRRemote'
+    needs: [windows, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
@@ -275,9 +215,8 @@ jobs:
         run: |
           set -euo pipefail
           unzip -tq VRRemote-Windows-x64.zip
-          unzip -tq VRRemote-macOS-arm64.zip
           tar -tzf VRRemote-Linux-x64.tar.gz > /dev/null
-          sha256sum VRRemote-Windows-x64.zip VRRemote-macOS-arm64.zip VRRemote-Linux-x64.tar.gz > SHA256SUMS.txt
+          sha256sum VRRemote-Windows-x64.zip VRRemote-Linux-x64.tar.gz > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
       - name: Create a release for the exact tested commit
         working-directory: dist
@@ -286,25 +225,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            tag="$GITHUB_REF_NAME"
-            options=(--verify-tag)
-            if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
-          else
-            tag="v${VERSION}-vr.${GITHUB_RUN_NUMBER}"
-            options=(--target "$GITHUB_SHA" --prerelease)
-          fi
+          tag="$GITHUB_REF_NAME"
+          options=(--verify-tag)
+          if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
           cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
           ### VRRemote
 
           - **Windows x64** — Giải nén toàn bộ tệp ZIP vào một thư mục, chạy `VRRemote.exe` và giữ nguyên các DLL cùng thư mục `data`.
-          - **Mac Apple Silicon** — Giải nén ZIP và mở `VRRemote.app`. Cấp quyền ghi màn hình và trợ năng khi cần nhận điều khiển.
+          - **Mac Apple Silicon** — Bản Mac do máy phát triển build và tải lên riêng. Khi có gói macOS, giải nén ZIP và mở `VRRemote.app`. Cấp quyền ghi màn hình và trợ năng khi cần nhận điều khiển.
           - **Linux x64** — Giải nén tệp tar.gz và chạy `./VRRemote/VRRemote`. Bản build dùng Ubuntu 24.04.
 
           Máy chủ ID, relay và khóa công khai đã được cấu hình cho hồ sơ mới. Dùng cùng bản trên hai máy được phép. Nhập ID của máy nhận và xác nhận phiên tại đó hoặc dùng mật khẩu tạm thời.
 
-          Bản thử nghiệm chưa ký Authenticode trên Windows. Bản Mac ký ad hoc và chưa được Apple công chứng. Đối chiếu SHA-256 với `SHA256SUMS.txt` trước khi chạy.
+          Bản thử nghiệm chưa ký Authenticode trên Windows. Bản Mac ký ad hoc và chưa được Apple công chứng. Đối chiếu SHA-256 với `SHA256SUMS.txt` cho Windows và Linux hoặc tệp `.sha256` cho macOS trước khi chạy.
           NOTES
           printf '\n[Source code and license](https://github.com/%s/tree/%s) · [Build log](https://github.com/%s/actions/runs/%s)\n' "$GH_REPO" "$GITHUB_SHA" "$GH_REPO" "$GITHUB_RUN_ID" >> "$RUNNER_TEMP/notes.md"
           gh release create "$tag" "${options[@]}" --title "VRRemote $tag" --notes-file "$RUNNER_TEMP/notes.md" \
-            VRRemote-Windows-x64.zip VRRemote-macOS-arm64.zip VRRemote-Linux-x64.tar.gz SHA256SUMS.txt
+            VRRemote-Windows-x64.zip VRRemote-Linux-x64.tar.gz SHA256SUMS.txt
