@@ -2516,7 +2516,7 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-mod vn_ru;
+pub(crate) mod vn_ru;
 
 pub fn load_custom_client() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

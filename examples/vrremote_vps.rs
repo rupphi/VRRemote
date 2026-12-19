@@ -2,7 +2,7 @@
 use hbb_common::{
     anyhow::{ensure, Context},
     base64::{engine::general_purpose::STANDARD, Engine as _},
-    config::Config,
+    config::{Config, PeerConfig},
     protobuf::Message,
     rendezvous_proto::{rendezvous_message::Union, RegisterPeer, RendezvousMessage, RequestRelay},
     socket_client::connect_tcp,
@@ -32,6 +32,7 @@ fn main() -> ResultType<()> {
     assert_eq!(common::get_app_name(), "VRRemote");
     assert!(Config::file().starts_with(env::var_os("HOME").context("Missing temporary HOME")?));
     assert!(Config::file().ends_with("VRRemote.toml"));
+    assert_eq!(PeerConfig::default().view_style, "adaptive");
     assert_eq!(Config::get_rendezvous_server(), "103.245.236.153:21116");
     assert_eq!(Config::get_option("relay-server"), "103.245.236.153:21117");
     assert_eq!(Config::get_option("api-server"), "");

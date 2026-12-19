@@ -3753,6 +3753,10 @@ impl LoginConfigHandler {
                 config.keyboard_mode = KeyboardMode::Legacy.to_string();
             }
         }
+        #[cfg(all(feature = "flutter", not(any(target_os = "android", target_os = "ios"))))]
+        if self.conn_type == ConnType::DEFAULT_CONN && !pi.displays.is_empty() {
+            crate::common::vn_ru::init_peer_view(&mut config);
+        }
         // no matter if change, for update file time
         self.save_config(config);
         self.supported_encoding = pi.encoding.clone().unwrap_or_default();
